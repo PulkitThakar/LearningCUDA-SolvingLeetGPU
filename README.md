@@ -28,3 +28,4 @@ The below list contains the problems that I have solved. I solved them in the sa
 1. [Vector Addition](LeetGPUQuestions/01_VectorAddition/README.md)
 2. [Matrix Multiplication](LeetGPUQuestions/02_MatrixMultiplication/README.md)
 3. [Matrix Transpose](LeetGPUQuestions/03_MatrixTranspose/README.md)
+4. [Color Inversion](LeetGPUQuestions/04_ColorInversion/README.md)
