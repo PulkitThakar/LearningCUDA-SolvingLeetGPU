@@ -54,17 +54,25 @@ extern "C" void solve(unsigned char* image, int width, int height) {
 
 ## Solution #2
 
-Well, we began with the most basic and intuitive solution based on how we started learning CUDA. However, I learned and would like to share that there exists a new data type `uchar4` to solve this problem.
+We began with the most basic and intuitive solution based on the CUDA concepts we had learned so far. However, I later learned about CUDA's built-in `uchar4` type, which gives us another way to solve this problem.
 
-### New Concepts
+`uchar4` is CUDA's built-in type for a group of four `unsigned char` values. `reinterpret_cast` is a C++ cast that lets us view the same memory through a different pointer type.
 
-`uchar4` is CUDA’s built-in type for a group of four unsigned char values; `reinterpret_cast` is a C++ cast that lets you view the same bytes through a different pointer type. Together, they are a convenient way to treat packed RGBA bytes as one pixel—but only when alignment is valid.
+Together, they let us treat four packed RGBA bytes as one pixel—provided the memory is correctly aligned.
 
-#### `uchar4`: one RGBA-sized value
+#### `uchar4`
+CUDA provides vector types such as:
 
-CUDA defines vector types such as `uchar1`, `uchar2`, `uchar3`, and `uchar4`. A uchar4 contains four 8-bit unsigned fields:
+```cpp
+uchar1
+uchar2
+uchar3
+uchar4
+```
 
-```C++
+A `uchar4` contains four 8-bit unsigned fields:
+
+```cpp
 uchar4 p;
 
 p.x;  // first byte
@@ -72,68 +80,95 @@ p.y;  // second byte
 p.z;  // third byte
 p.w;  // fourth byte
 ```
-For conventional RGBA `[R, G, B, A]` storage, you would interpret the members as:
 
-```C++
+For conventional RGBA storage, `[R, G, B, A]`, we can interpret the fields as:
+
+```cpp
 p.x = R;
 p.y = G;
 p.z = B;
 p.w = A;
 ```
 
-So, this:
-```C++
+For example:
+
+```cpp
 uchar4 p = make_uchar4(10, 20, 30, 255);
 ```
-represents one pixel containing red 10, green 20, blue 30, alpha 255.
 
-### `reinterpret_cast`
+represents one pixel with red 10, green 20, blue 30, and alpha 255.
 
-Suppose image points to this byte array:
-```C++
+#### `reinterpret_cast`
+
+Suppose `image` points to a packed RGBA byte array:
+
+```cpp
 unsigned char* image;
 
 // Memory:
+// Pixel 0
 // image[0] = R0, image[1] = G0, image[2] = B0, image[3] = A0
+// Pixel 1
 // image[4] = R1, image[5] = G1, image[6] = B1, image[7] = A1
 ```
-When you write:
-```C++
+
+Or, visually:
+
+```text
+Byte index:  0   1   2   3   4   5   6   7
+Value:      R0  G0  B0  A0  R1  G1  B1  A1
+Pixel:      ----pixel 0---  ---pixel 1----
+```
+
+When we write:
+
+```cpp
 uchar4* pixels = reinterpret_cast<uchar4*>(image);
 ```
-you **do not** allocate a new array, convert the data, copy the image, or iterate through every byte.
 
-You retain the same underlying GPU address, but change how indexing and dereferencing are interpreted:
-```C++
-pixels[0]  // bytes image[0] through image[3]
-pixels[1]  // bytes image[4] through image[7]
-pixels[k]  // bytes image[4*k] through image[4*k + 3]
+we do **not** allocate a new array, copy the image, convert its data, or scan through every byte. Instead, we keep the same GPU memory address but change how the program views and indexes that memory:
+
+```text
+pixels[0]  // views image[0], image[1], image[2], image[3] as one uchar4
+pixels[1]  // views image[4], image[5], image[6], image[7] as one uchar4
+.
+.
+.
+pixels[k]  // views image[4 * k] through image[4 * k + 3] as one uchar4
 ```
-It is therefore essentially a typed view over the existing buffer. A pointer-to-pointer `reinterpret_cast` does not itself change the represented address when alignment permits.
+In other words, `pixels` is a typed view of the existing image buffer. The cast itself does not move or modify data.
 
-Therefore, the new way to write the kernel would look like:
-```C++
+> **Alignment note:** `uchar4` requires 4-byte alignment. This approach is appropriate when `image` points to a normally allocated, packed CUDA image buffer that is 4-byte aligned. Direct `unsigned char` indexing is more conservative when the function interface does not explicitly guarantee that alignment. “Conservative” here means choosing the approach with fewer hidden requirements.
+
+### Final result
+
+The kernel with the new solution can look as below. You can also find this in [solution-2.cu](solution-2.cu).
+
+```cpp
 __global__ void invert_kernel(unsigned char* image, int width, int height) {
-    int pixel = blockIdx.x * blockDim.x + threadIdx.x;
+    const int pixel = blockIdx.x * blockDim.x + threadIdx.x;
+    const int num_pixels = width * height;
 
-    if(pixel >= width*height) return;
-    
+    if (pixel >= num_pixels) {
+        return;
+    }
+
     uchar4* pixels = reinterpret_cast<uchar4*>(image);
-    
+
     uchar4 p = pixels[pixel];
-    p.x = 255 - p.x;
-    p.y = 255 - p.y;
-    p.z = 255 - p.z;
-    // p.w is alpha pixel - not to be changed
+
+    p.x = 255 - p.x;  // Invert red.
+    p.y = 255 - p.y;  // Invert green.
+    p.z = 255 - p.z;  // Invert blue.
+    // p.w is alpha, so leave it unchanged.
+
     pixels[pixel] = p;
-    
 }
 ```
-You can also find this in [solution-2.cu](solution-2.cu).
 
 ### Questions I asked
 
-I think I mentioned somewhere that I am in the process of learning. And that would include some of the concepts of C++ too. I am sure that some of you might already know the answers to the questions that I asked below
+I am still learning CUDA, and that includes learning more C++ concepts along the way. Some readers may already know the answers to these questions, but I am including them because they helped me understand why this solution works.
 
 #### Does CUDA have uchar5, uchar6, etc.?
 
@@ -235,3 +270,232 @@ That is:
 1. Take the base address stored in image.
 2. Move forward 10 unsigned char elements—10 bytes in this case.
 3. Dereference the resulting address: read or write the byte there.
+
+## Solution #3:
+
+Another way to invert the image is to treat every four-byte RGBA pixel as one 32-bit unsigned integer, extract its color channels with bitwise operations, invert red, green, and blue, preserve alpha, and pack the four channels back into a 32-bit value.
+
+This is a useful exercise for learning packed data and bit manipulation. For this particular problem, direct `unsigned char` indexing is usually easier to read and has fewer assumptions, but the `uint32_t` approach is valid when the image memory is suitably aligned.
+
+### What is `uint32_t`?
+
+`uint32_t` is a fixed-width unsigned integer type:
+
+- `u` means unsigned: it represents nonnegative integer values.
+- `int` means integer.
+- `32` means exactly 32 bits.
+- 32 bits equals 4 bytes.
+- `_t` is a common naming convention for “type.”
+
+It comes from the C++ `<cstdint>` header. A `uint32_t` holds a value from 0 through \(2^{32} - 1\), or 0 through 4,294,967,295.
+
+An RGBA pixel has four components:
+
+```text
+R, G, B, A
+```
+
+Each component is an 8-bit `unsigned char`, or one byte:
+
+```text
+1 byte R + 1 byte G + 1 byte B + 1 byte A = 4 bytes
+```
+
+Therefore, exactly one RGBA pixel fits into one `uint32_t`.
+
+### RGBA in memory
+
+The problem defines each pixel as four bytes stored in RGBA order:
+
+```text
+memory address:  +0  +1  +2  +3
+byte role:        R   G   B   A
+```
+
+The bytes remain in this order in memory.
+
+CUDA GPUs use little-endian representation. **Little-endian applies to the order of bytes in a multi-byte value; it does not reverse the order of bits inside each byte.**
+
+For example, a red value of decimal 10 is one byte:
+
+```text
+00001010
+```
+
+That bit pattern remains `00001010` regardless of endianness. Endianness only matters when we combine multiple bytes into a value such as a 32-bit `uint32_t`.
+
+The image buffer still stores its bytes in increasing memory-address order as:
+
+```text
+low memory address                                      high memory address
+        R                    G                    B                    A
+```
+
+When CUDA reads those four bytes as a little-endian `uint32_t`, the byte at the lowest address (`R`) becomes the *least-significant byte* of that integer, and the byte at the highest address (`A`) becomes the *most-significant byte*.
+
+If we write the `uint32_t` in the conventional numeric form—most-significant byte on the left and least-significant byte on the right—we see:
+
+```text
+0xAABBGGRR
+```
+
+Its bits are written as:
+
+```text
+AAAAAAAA BBBBBBBB GGGGGGGG RRRRRRRR
+```
+
+### Extracting a color channel
+
+A channel occupies eight bits. We extract a channel in two steps:
+
+1. Shift the desired byte into the lowest eight bit positions.
+2. Apply a mask to keep only those eight bits.
+
+The general pattern is:
+
+```cpp
+(p >> shift_amount) & 0xFFu
+```
+
+`0xFFu` is hexadecimal for unsigned decimal 255:
+
+```text
+0xFFu = 255u
+```
+
+As a 32-bit binary value, it is:
+
+```text
+00000000 00000000 00000000 11111111
+```
+
+The bitwise AND operator `&` retains only bits that are 1 in both operands. Therefore, AND-ing with `0xFFu` clears the upper 24 bits and retains only the lowest eight.
+
+For example, green occupies bits 8–15:
+
+```cpp
+uint32_t green = (p >> 8) & 0xFFu;
+```
+
+Before shifting:
+
+```text
+AAAAAAAA BBBBBBBB GGGGGGGG RRRRRRRR
+```
+
+After shifting eight positions to the right:
+
+```text
+00000000 AAAAAAAA BBBBBBBB GGGGGGGG
+```
+
+After applying the mask:
+
+```text
+00000000 00000000 00000000 GGGGGGGG
+```
+
+The result is the numerical green value, from 0 through 255.
+
+The four channel positions are:
+
+```cpp
+R = (p >>  0) & 0xFFu;
+G = (p >>  8) & 0xFFu;
+B = (p >> 16) & 0xFFu;
+A = (p >> 24) & 0xFFu;
+```
+
+### Inverting RGB
+
+Color inversion uses:
+
+```cpp
+inverted_channel = 255u - channel;
+```
+
+For example:
+
+```text
+0   becomes 255
+10  becomes 245
+128 becomes 127
+255 becomes 0
+```
+
+We invert R, G, and B. We leave A unchanged.
+
+### Why `255u` and `0xFFu`?
+
+The suffix `u` means the literal is an `unsigned int`:
+
+```cpp
+255   // normally a signed int
+255u  // an unsigned int
+
+0xFF   // normally a signed int
+0xFFu  // an unsigned int
+```
+
+The packed pixel `p` has type `uint32_t`, an unsigned integer type. Therefore, `255u` and `0xFFu` make the constants visibly match the unsigned type of the bitwise operations and packed-pixel arithmetic.
+
+However, `255` is also completely correct in this particular problem:
+
+```cpp
+uint32_t r = 255 - ((p >> 0) & 0xFF);
+```
+
+The masked channel value is always in the range 0 through 255. Consequently, both forms always produce an answer in the range 0 through 255:
+
+```text
+255 - channel
+255u - channel
+```
+
+There is no possible negative result and no unsigned underflow in this color-inversion operation. The `u` suffix is therefore a type-consistency and clarity choice here, not a correctness requirement.
+
+Using `255u` is common in low-level bitwise code because it makes unsigned intent explicit. Using `255` is reasonable here if you prefer the simpler notation and understand that the channel has already been restricted to 0–255.
+
+
+### Rebuilding the pixel
+
+After extracting and inverting the channels, we combine the four 8-bit values back into one 32-bit pixel.
+
+The **left-shift operator**, `<<`, moves a channel’s bits into the position it needs within the packed value. The **bitwise OR operator**, `|`, then combines the shifted channels. Because each channel occupies a different group of eight bits, they can be combined without overwriting one another.
+
+I am intentionally leaving out the exact shifts and final bitwise expression so you can work through the reconstruction yourself.
+
+### Final result
+You can also find the below in (solution-3.cu)[solution-3.cu]
+```cpp
+#include <cstdint>
+
+__global__ void invert_kernel(unsigned char* image, int width, int height) {
+    const int pixel = blockIdx.x * blockDim.x + threadIdx.x;
+    const int num_pixels = width * height;
+
+    if (pixel >= num_pixels) {
+        return;
+    }
+
+    // Treat the same buffer as an array of four-byte packed pixels.
+    // This requires image to be 4-byte aligned.
+    uint32_t* pixels = reinterpret_cast<uint32_t*>(image);
+
+    const uint32_t p = pixels[pixel];
+
+    // Extract and invert R, G, and B.
+    const uint32_t r = 255u - ((p >>  0) & 0xFFu);
+    const uint32_t g = 255u - ((p >>  8) & 0xFFu);
+    const uint32_t b = 255u - ((p >> 16) & 0xFFu);
+
+    // Extract alpha unchanged.
+    const uint32_t a = (p >> 24) & 0xFFu;
+
+    // Repack the inverted RGB channels and original alpha channel.
+    pixels[pixel] = (a << 24) | (b << 16) | (g << 8) | r;
+}
+```
+
+> **Note:** This uses `reinterpret_cast<uint32_t*>`, so `image` must be 4-byte aligned. Normal CUDA allocations are aligned, but direct byte-wise indexing remains the most conservative implementation when the interface only promises `unsigned char*`.
